@@ -1,74 +1,64 @@
-name: Build Indices APK
+name: Build APK
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
-
-permissions:
-  contents: read
+  push:
+    branches: [main]
+    paths:
+      - main.py
+      - buildozer.spec
+      - cleartext.xml
+      - .github/workflows/build-apk.yml
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-
+    timeout-minutes: 90
     steps:
-      - name: Set up job
-        run: echo "Starting Indices Android APK build on runner"
+      - uses: actions/checkout@v4
 
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install system deps
+      - name: System packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            git zip unzip openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev \
-            libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev \
-            lld clang make patchelf
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq autoconf libtool pkg-config zlib1g-dev \
+            libncurses-dev cmake libffi-dev libssl-dev zip unzip build-essential \
+            ccache libltdl-dev patch lld
 
-      - name: Install Buildozer + Cython
-        run: |
-          python -m pip install --upgrade pip wheel setuptools
-          pip install --upgrade "cython<3.0" buildozer virtualenv
+      - name: Python packages
+        run: pip install buildozer "cython<3" virtualenv setuptools wheel
 
-      - name: Cache Buildozer
+      - name: Cache Android SDK/NDK and build files
         uses: actions/cache@v4
         with:
           path: |
             ~/.buildozer
             .buildozer
-          key: buildozer-${{ runner.os }}-py311-${{ hashFiles('buildozer.spec') }}
-          restore-keys: |
-            buildozer-${{ runner.os }}-py311-
-            buildozer-${{ runner.os }}-
+          key: buildozer-${{ hashFiles('buildozer.spec') }}
 
-      - name: Verify buildozer.spec and main.py exist
+      - name: Build APK
         run: |
-          ls -la
-          test -f buildozer.spec
-          test -f main.py
-
-      - name: Build Debug APK
-        run: buildozer -v android debug
+          set +o pipefail
+          SDK=$HOME/.buildozer/android/platform/android-sdk
+          if [ ! -d "$SDK/build-tools/34.0.0" ]; then
+            # First pass downloads the SDK/NDK; it is expected to stop at the aidl check
+            yes | buildozer -v android debug || true
+            SM=$(ls $SDK/cmdline-tools/*/bin/sdkmanager $SDK/tools/bin/sdkmanager 2>/dev/null | head -n 1)
+            yes | $SM --sdk_root=$SDK --licenses > /dev/null 2>&1 || true
+            $SM --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-34" "platform-tools"
+          fi
+          yes | buildozer -v android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: indices-debug-apk
+          name: quantmaster-apk
           path: bin/*.apk
-          if-no-files-found: error
-          
